@@ -1,0 +1,197 @@
+name: Train and Deploy RL Trading Agent
+
+on:
+  schedule:
+    # Run daily at 2 AM UTC
+    - cron: '0 2 * * *'
+  workflow_dispatch:
+    inputs:
+      agent_type:
+        description: 'Agent type (sac or ddpg)'
+        required: true
+        default: 'sac'
+      use_cloudwatch:
+        description: 'Enable CloudWatch monitoring'
+        required: false
+        default: 'true'
+
+env:
+  AWS_REGION: us-east-1
+  PYTHON_VERSION: '3.10'
+
+jobs:
+  train:
+    name: Train RL Agent
+    runs-on: ubuntu-latest
+    timeout-minutes: 360  # 6 hours
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v3
+
+      - name: Set up Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v2
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Download latest data from S3
+        run: |
+          aws s3 sync s3://trading-agent-data/processed-data/ data/processed/
+
+      - name: Run training
+        run: |
+          python scripts/train.py \
+            --agent ${{ github.event.inputs.agent_type || 'sac' }} \
+            --config config/agent_config.yaml \
+            --training-config config/training_config.yaml \
+            --cloudwatch \
+            --s3
+
+      - name: Upload model artifacts
+        uses: actions/upload-artifact@v3
+        with:
+          name: trained-model
+          path: models/
+          retention-days: 30
+
+      - name: Upload training logs
+        uses: actions/upload-artifact@v3
+        with:
+          name: training-logs
+          path: logs/
+          retention-days: 7
+
+  validate:
+    name: Validate Model
+    needs: train
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v3
+
+      - name: Set up Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Download model artifacts
+        uses: actions/download-artifact@v3
+        with:
+          name: trained-model
+          path: models/
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v2
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Run backtesting
+        run: |
+          python scripts/backtest.py \
+            --model-path models/best_model.pkl \
+            --agent-type ${{ github.event.inputs.agent_type || 'sac' }} \
+            --config config/training_config.yaml \
+            --start-date 2023-07-01 \
+            --end-date 2023-12-31 \
+            --plot
+
+      - name: Upload backtest results
+        uses: actions/upload-artifact@v3
+        with:
+          name: backtest-results
+          path: backtest_results/
+          retention-days: 30
+
+      - name: Check performance threshold
+        run: |
+          python scripts/check_performance.py \
+            --report-path backtest_results/backtest_report_*.csv \
+            --min-sharpe 0.5 \
+            --max-drawdown 0.25
+
+  deploy:
+    name: Deploy to Sandbox
+    needs: validate
+    runs-on: ubuntu-latest
+    environment: sandbox
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v3
+
+      - name: Download model artifacts
+        uses: actions/download-artifact@v3
+        with:
+          name: trained-model
+          path: models/
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v2
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Deploy model to S3
+        run: |
+          aws s3 cp models/best_model.pkl s3://trading-agent-data/models/production/
+
+      - name: Update Lambda function
+        run: |
+          python scripts/deploy.py \
+            --environment sandbox \
+            --model-path models/best_model.pkl
+
+      - name: Send CloudWatch metric
+        run: |
+          aws cloudwatch put-metric-data \
+            --namespace TradingAgent \
+            --metric-name ModelDeployment \
+            --value 1 \
+            --timestamp $(date -u +%Y-%m-%dT%H:%M:%S)
+
+      - name: Create deployment tag
+        run: |
+          git tag -a "deploy-$(date +%Y%m%d-%H%M%S)" -m "Production deployment"
+          git push origin --tags
+
+  notify:
+    name: Send Notification
+    needs: [train, validate, deploy]
+    runs-on: ubuntu-latest
+    if: always()
+
+    steps:
+      - name: Send success notification
+        if: ${{ needs.deploy.result == 'success' }}
+        run: |
+          echo "Training and deployment successful"
+          # Add SNS notification or Slack webhook here
+
+      - name: Send failure notification
+        if: ${{ needs.train.result == 'failure' || needs.validate.result == 'failure' || needs.deploy.result == 'failure' }}
+        run: |
+          echo "Training or deployment failed"
+          # Add SNS notification or Slack webhook here

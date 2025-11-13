@@ -1,0 +1,158 @@
+# AWS Infrastructure Configuration
+
+# General AWS Settings
+region: "us-east-1"
+account_id: "${AWS_ACCOUNT_ID}"
+environment: "sandbox"  # sandbox, staging, production
+
+# Kinesis Configuration
+kinesis:
+  stream_name: "market-data-stream"
+  shard_count: 2
+  retention_period_hours: 24
+  encryption: true
+
+  consumer:
+    consumer_name: "trading-agent-consumer"
+    polling_interval_ms: 1000
+    max_records_per_poll: 100
+
+# Lambda Configuration
+lambda:
+  functions:
+    data_processor:
+      name: "market-data-processor"
+      runtime: "python3.11"
+      memory_mb: 512
+      timeout_seconds: 60
+      handler: "lambda_handler.process_market_data"
+
+    feature_engineer:
+      name: "feature-engineer"
+      runtime: "python3.11"
+      memory_mb: 1024
+      timeout_seconds: 120
+      handler: "lambda_handler.engineer_features"
+
+    model_inference:
+      name: "model-inference"
+      runtime: "python3.11"
+      memory_mb: 2048
+      timeout_seconds: 300
+      handler: "lambda_handler.run_inference"
+
+# S3 Configuration
+s3:
+  bucket_name: "trading-agent-data"
+  versioning: true
+  encryption: "AES256"
+
+  paths:
+    raw_data: "raw-data/"
+    processed_data: "processed-data/"
+    models: "models/"
+    backtest_results: "backtest-results/"
+    logs: "logs/"
+
+  lifecycle_rules:
+    - id: "archive-old-data"
+      prefix: "raw-data/"
+      transition_days: 90
+      storage_class: "GLACIER"
+    - id: "delete-old-logs"
+      prefix: "logs/"
+      expiration_days: 180
+
+# CloudWatch Configuration
+cloudwatch:
+  log_group: "/aws/trading-agent"
+  retention_days: 30
+
+  metrics:
+    namespace: "TradingAgent"
+
+  alarms:
+    - name: "HighLambdaErrors"
+      metric: "Errors"
+      threshold: 10
+      evaluation_periods: 2
+      comparison: "GreaterThanThreshold"
+
+    - name: "LowPortfolioValue"
+      metric: "PortfolioValue"
+      threshold: 80000
+      evaluation_periods: 1
+      comparison: "LessThanThreshold"
+
+    - name: "HighDrawdown"
+      metric: "Drawdown"
+      threshold: 0.15
+      evaluation_periods: 1
+      comparison: "GreaterThanThreshold"
+
+  dashboards:
+    - name: "TradingPerformance"
+      widgets:
+        - type: "metric"
+          metrics:
+            - "PortfolioValue"
+            - "DailyReturns"
+            - "SharpeRatio"
+            - "Drawdown"
+
+    - name: "SystemHealth"
+      widgets:
+        - type: "metric"
+          metrics:
+            - "LambdaDuration"
+            - "LambdaErrors"
+            - "KinesisIncomingRecords"
+
+# DynamoDB Configuration (for state management)
+dynamodb:
+  tables:
+    portfolio_state:
+      name: "trading-agent-portfolio-state"
+      partition_key: "timestamp"
+      sort_key: "symbol"
+      billing_mode: "PAY_PER_REQUEST"
+
+    model_metadata:
+      name: "trading-agent-model-metadata"
+      partition_key: "model_id"
+      billing_mode: "PAY_PER_REQUEST"
+
+# IAM Roles
+iam:
+  lambda_execution_role: "trading-agent-lambda-role"
+  kinesis_role: "trading-agent-kinesis-role"
+
+  policies:
+    - name: "TradingAgentLambdaPolicy"
+      actions:
+        - "s3:GetObject"
+        - "s3:PutObject"
+        - "kinesis:GetRecords"
+        - "kinesis:DescribeStream"
+        - "dynamodb:PutItem"
+        - "dynamodb:GetItem"
+        - "cloudwatch:PutMetricData"
+        - "logs:CreateLogGroup"
+        - "logs:CreateLogStream"
+        - "logs:PutLogEvents"
+
+# EventBridge (for scheduled retraining)
+eventbridge:
+  rules:
+    - name: "daily-model-retrain"
+      schedule: "cron(0 2 * * ? *)"  # 2 AM daily
+      target: "model-training-lambda"
+
+    - name: "hourly-data-sync"
+      schedule: "rate(1 hour)"
+      target: "data-sync-lambda"
+
+# Secrets Manager
+secrets:
+  api_keys: "trading-agent/api-keys"
+  aws_credentials: "trading-agent/aws-credentials"

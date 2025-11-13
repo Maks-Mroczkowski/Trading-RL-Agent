@@ -1,0 +1,84 @@
+# Training Configuration
+
+# General Settings
+seed: 42
+num_epochs: 1000
+eval_frequency: 10
+save_frequency: 50
+device: "gpu"  # cpu, gpu, or tpu
+
+# Training Parameters
+training:
+  num_train_steps: 1000000
+  warmup_steps: 10000
+  eval_episodes: 10
+  max_episode_steps: 252  # Trading days in a year
+  gradient_steps: 1
+
+  # Learning rate scheduling
+  lr_schedule: "constant"  # constant, linear, cosine
+  lr_warmup_steps: 1000
+  lr_decay_steps: 500000
+
+# Data Configuration
+data:
+  train_start_date: "2018-01-01"
+  train_end_date: "2022-12-31"
+  val_start_date: "2023-01-01"
+  val_end_date: "2023-06-30"
+  test_start_date: "2023-07-01"
+  test_end_date: "2023-12-31"
+
+  symbols:
+    - "AAPL"
+    - "MSFT"
+    - "GOOGL"
+    - "AMZN"
+    - "TSLA"
+    - "SPY"
+
+  features:
+    - "open"
+    - "high"
+    - "low"
+    - "close"
+    - "volume"
+    - "returns"
+    - "rsi"
+    - "macd"
+    - "bollinger_bands"
+    - "moving_averages"
+
+# Environment Configuration
+environment:
+  initial_capital: 100000
+  max_position_size: 0.2
+  transaction_cost: 0.001
+  slippage: 0.0005
+  reward_scaling: 1.0
+
+  # Risk management
+  max_drawdown: 0.2
+  stop_loss: 0.05
+  take_profit: 0.15
+
+# Checkpointing
+checkpoint:
+  save_dir: "./models"
+  keep_top_k: 5
+  metric: "sharpe_ratio"
+  mode: "max"
+
+# Logging
+logging:
+  log_dir: "./logs"
+  tensorboard: true
+  wandb: false
+  log_interval: 100
+  save_replay_buffer: false
+
+# Distributed Training
+distributed:
+  enabled: false
+  num_devices: 1
+  strategy: "data_parallel"

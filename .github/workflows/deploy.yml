@@ -1,0 +1,83 @@
+name: Deploy to Production
+
+on:
+  workflow_dispatch:
+    inputs:
+      model_version:
+        description: 'Model version to deploy'
+        required: true
+      environment:
+        description: 'Deployment environment'
+        required: true
+        type: choice
+        options:
+          - sandbox
+          - production
+
+env:
+  AWS_REGION: us-east-1
+
+jobs:
+  deploy:
+    name: Deploy Model
+    runs-on: ubuntu-latest
+    environment: ${{ github.event.inputs.environment }}
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v3
+
+      - name: Set up Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: '3.10'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install boto3 pyyaml loguru
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v2
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Download model from S3
+        run: |
+          aws s3 cp s3://trading-agent-data/models/sac/v${{ github.event.inputs.model_version }}/model.pkl models/deploy.pkl
+
+      - name: Validate model file
+        run: |
+          if [ ! -f models/deploy.pkl ]; then
+            echo "Model file not found!"
+            exit 1
+          fi
+          echo "Model size: $(du -h models/deploy.pkl | cut -f1)"
+
+      - name: Deploy to Lambda
+        run: |
+          python scripts/deploy.py \
+            --environment ${{ github.event.inputs.environment }} \
+            --model-path models/deploy.pkl \
+            --version ${{ github.event.inputs.model_version }}
+
+      - name: Run smoke tests
+        run: |
+          python scripts/smoke_test.py \
+            --environment ${{ github.event.inputs.environment }}
+
+      - name: Update CloudWatch dashboard
+        run: |
+          aws cloudwatch put-metric-data \
+            --namespace TradingAgent \
+            --metric-name ModelVersion \
+            --value ${{ github.event.inputs.model_version }} \
+            --dimensions Environment=${{ github.event.inputs.environment }}
+
+      - name: Tag deployment
+        run: |
+          git tag -a "${{ github.event.inputs.environment }}-v${{ github.event.inputs.model_version }}" \
+            -m "Deployed to ${{ github.event.inputs.environment }}"
+          git push origin --tags
